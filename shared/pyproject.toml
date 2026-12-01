@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redline-core"
+version = "2.0.0"
+description = "Shared comparison engine, schemas, storage, and helpers for Redline microservices"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2,<3",
+    "httpx>=0.27,<1",
+    "fastapi>=0.115,<1",
+]
+
+[tool.setuptools.packages.find]
+include = ["redline_core*"]

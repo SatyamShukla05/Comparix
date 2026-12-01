@@ -1,0 +1,115 @@
+server {
+    listen 8000;
+    server_name _;
+
+    client_max_body_size 512m;
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+
+    # Never expose internal service endpoints externally
+    location /internal/ {
+        return 404;
+    }
+
+    # Internal subrequest: strict authentication
+    location = /_auth {
+        internal;
+        proxy_pass http://auth-service:8001/internal/verify;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-Method $request_method;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Internal-Secret "${INTERNAL_SECRET}";
+    }
+
+    # Internal subrequest: allows anonymous GET (for share links), requires auth for non-GET
+    location = /_auth_share {
+        internal;
+        proxy_pass http://auth-service:8001/internal/verify?allow_anonymous_get=1;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-Method $request_method;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Internal-Secret "${INTERNAL_SECRET}";
+    }
+
+    # ---- Public endpoints ---------------------------------------------------
+    location = /api/health {
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_pass http://comparison-service:8003;
+    }
+
+    location = /api/limits {
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_pass http://document-service:8002;
+    }
+
+    location ~ ^/api/auth/(signup|login|logout)$ {
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_pass http://auth-service:8001;
+    }
+
+    # ---- Auth & Admin (authenticated) ---------------------------------------
+    location ~ ^/api/(auth/me|admin/) {
+        auth_request /_auth;
+        auth_request_set $user_id $upstream_http_x_user_id;
+        auth_request_set $user_name $upstream_http_x_user_name;
+        auth_request_set $user_role $upstream_http_x_user_role;
+
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_set_header X-User-Id $user_id;
+        proxy_set_header X-User-Name $user_name;
+        proxy_set_header X-User-Role $user_role;
+        proxy_pass http://auth-service:8001;
+    }
+
+    # ---- Document Service (authenticated) -----------------------------------
+    location ~ ^/api/(references|precheck|scan-to-pdf) {
+        auth_request /_auth;
+        auth_request_set $user_id $upstream_http_x_user_id;
+        auth_request_set $user_name $upstream_http_x_user_name;
+        auth_request_set $user_role $upstream_http_x_user_role;
+
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_set_header X-User-Id $user_id;
+        proxy_set_header X-User-Name $user_name;
+        proxy_set_header X-User-Role $user_role;
+        proxy_pass http://document-service:8002;
+    }
+
+    # ---- Comparison Service: share links (anonymous GET only) ---------------
+    location ~ ^/api/jobs/[0-9a-f-]+(/files/[^/]+)?$ {
+        auth_request /_auth_share;
+        auth_request_set $user_id $upstream_http_x_user_id;
+        auth_request_set $user_name $upstream_http_x_user_name;
+        auth_request_set $user_role $upstream_http_x_user_role;
+
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_set_header X-User-Id $user_id;
+        proxy_set_header X-User-Name $user_name;
+        proxy_set_header X-User-Role $user_role;
+        proxy_pass http://comparison-service:8003;
+    }
+
+    # ---- Comparison Service (authenticated) ---------------------------------
+    location ~ ^/api/(jobs|batch|demo|history|stats) {
+        auth_request /_auth;
+        auth_request_set $user_id $upstream_http_x_user_id;
+        auth_request_set $user_name $upstream_http_x_user_name;
+        auth_request_set $user_role $upstream_http_x_user_role;
+
+        include /etc/nginx/conf.d/proxy_headers.conf;
+        proxy_set_header X-User-Id $user_id;
+        proxy_set_header X-User-Name $user_name;
+        proxy_set_header X-User-Role $user_role;
+        proxy_pass http://comparison-service:8003;
+    }
+
+    location / {
+        return 404;
+    }
+}
