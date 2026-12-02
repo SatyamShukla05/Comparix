@@ -1,13 +1,15 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+
+COPY .local /app/.local
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && if [ -f /app/.local/company-proxy-root.crt ]; then cp /app/.local/company-proxy-root.crt /usr/local/share/ca-certificates/company-proxy-root.crt && update-ca-certificates; fi && rm -rf /var/lib/apt/lists/*
 
 COPY shared /app/shared
-RUN pip install --no-cache-dir /app/shared
+RUN PIP_CERT=/etc/ssl/certs/ca-certificates.crt pip install --no-cache-dir /app/shared
 
 COPY services/auth-service/requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN PIP_CERT=/etc/ssl/certs/ca-certificates.crt pip install --no-cache-dir -r /app/requirements.txt
 
 COPY services/auth-service/app /app/app
 

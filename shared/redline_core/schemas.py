@@ -170,6 +170,8 @@ class CompareResult(BaseModel):
 class RecentJob(BaseModel):
     id: str
     status: str
+    progress_pct: int = 0
+    progress_stage: str = "Queued"
     reference_name: str
     candidate_name: str
     created_at: str
@@ -232,6 +234,9 @@ class BatchOut(BaseModel):
 class JobOut(BaseModel):
     id: str
     status: str
+    progress_pct: int = 0
+    progress_stage: str = "Queued"
+    issue_reviews: dict[str, dict[str, Any]] = Field(default_factory=dict)
     reference_name: str
     candidate_name: str
     error: str | None = None
@@ -255,6 +260,7 @@ class SignupIn(BaseModel):
     username: str = Field(..., min_length=3, max_length=32)
     password: str = Field(..., min_length=6, max_length=128)
     email: str | None = Field(None, max_length=255)
+    invite_token: str | None = Field(None, max_length=100)
 
 
 class LoginIn(BaseModel):
@@ -265,6 +271,15 @@ class LoginIn(BaseModel):
 class ApprovalIn(BaseModel):
     status: Literal["approved", "changes_requested", "none"]
     note: str = Field("", max_length=500)
+
+
+class IssueReviewIn(BaseModel):
+    status: Literal["open", "accepted"]
+    note: str = Field("", max_length=500)
+
+
+class ShareCreateIn(BaseModel):
+    expires_in_days: int = Field(30, ge=1, le=365)
 
 
 class SnipIn(BaseModel):

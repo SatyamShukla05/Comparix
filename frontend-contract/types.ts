@@ -86,6 +86,9 @@ export interface CompareResult {
 export interface Job {
   id: string;
   status: "queued" | "running" | "done" | "failed";
+  progress_pct?: number;
+  progress_stage?: string;
+  issue_reviews?: Record<string, { status: "open" | "accepted"; note: string; at: string; by: string }>;
   reference_name: string;
   candidate_name: string;
   error: string | null;
@@ -98,6 +101,12 @@ export interface Job {
 }
 
 export interface Approval { status: "approved" | "changes_requested"; note: string; by: string; at: string }
+export interface IssueReview { status: "open" | "accepted"; note: string; by: string; at: string }
+export interface ShareLink { id: string; job_id: string; created_at: string; expires_at: string; revoked_at?: string | null }
+export interface ShareCreated extends ShareLink { token: string }
+export interface SharedJob { job: Job; share: ShareLink }
+export interface AdminInvitation { id: string; email: string | null; created_at: string; expires_at: string; accepted_at: string | null; revoked_at: string | null }
+export interface InvitationCreated extends AdminInvitation { token: string }
 
 export interface Options {
   pos_tol: number;
@@ -143,6 +152,8 @@ export const DEFAULT_OPTIONS: Options = {
 export interface RecentJob {
   id: string;
   status: string;
+  progress_pct?: number;
+  progress_stage?: string;
   reference_name: string;
   candidate_name: string;
   created_at: string;

@@ -1,0 +1,12 @@
+.git
+.env
+.secret
+**/node_modules
+**/__pycache__
+**/.venv
+**/venv
+data
+*.db
+*.sqlite
+*.sqlite3
+.codex_stage_comaprix

@@ -32,23 +32,35 @@ def process_job_local(job_id: str, storage: LocalStorage | S3Storage) -> None:
         if job is None:
             return
         job.status = "running"
+        job.progress_pct = max(job.progress_pct or 0, 1)
+        job.progress_stage = "Starting comparison"
         db.commit()
+
+        def report(value: int, stage: str) -> None:
+            job.progress_pct = value
+            job.progress_stage = stage
+            db.commit()
+
         try:
             opts = CompareOptions(**(job.options or {}))
             with tempfile.TemporaryDirectory() as tmp:
                 ref, test, out = (os.path.join(tmp, n) for n in ("reference.pdf", "candidate.pdf", "out"))
                 storage.download(job_id, "reference.pdf", ref)
                 storage.download(job_id, "candidate.pdf", test)
-                result = run_validation(ref, test, out, opts, job.reference_name, job.candidate_name)
+                result = run_validation(ref, test, out, opts, job.reference_name, job.candidate_name, progress=report)
                 for name in sorted(os.listdir(out)):
                     storage.put_file(job_id, name, os.path.join(out, name))
             job.result = json.loads(result.model_dump_json())
             job.status = "done"
+            job.progress_pct = 100
+            job.progress_stage = "Comparison ready"
         except ValueError as e:
             job.status = "failed"
+            job.progress_stage = "Comparison failed"
             job.error = str(e)
         except Exception as e:  # noqa: BLE001
             job.status = "failed"
+            job.progress_stage = "Comparison failed"
             job.error = f"{type(e).__name__}: {e}"
             logger.exception("Job %s failed", job_id)
             traceback.print_exc()

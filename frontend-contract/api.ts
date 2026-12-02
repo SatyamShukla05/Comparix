@@ -1,5 +1,5 @@
 import type {
-  AdminUser, AuditRow, Batch, Job, Limits, Options, Precheck, Reference, SnipResult, Stats, RecentJob, User,
+  AdminUser, AdminInvitation, AuditRow, Batch, InvitationCreated, Job, Limits, Options, Precheck, Reference, SnipResult, Stats, RecentJob, User, ShareCreated, ShareLink, SharedJob,
 } from "./types";
 
 /** Where a PDF comes from: an uploaded file, a Google Drive link, or a reference saved in the library. */
@@ -28,7 +28,7 @@ async function req(url: string, init: RequestInit | undefined, what: string): Pr
   try {
     r = await fetch(url, { credentials: "same-origin", ...init });
   } catch {
-    throw new Error("Cannot reach the Redline server. Is the backend running on port 8000?");
+    throw new Error("Cannot reach the Redline server. Is the backend running on port 8081?");
   }
   if (r.status === 401 && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/signup")) {
     window.dispatchEvent(new Event(SIGNED_OUT));
@@ -37,8 +37,8 @@ async function req(url: string, init: RequestInit | undefined, what: string): Pr
   return r;
 }
 
-const json = (body: unknown): RequestInit => ({
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+const json = (body: unknown, method = "POST"): RequestInit => ({
+  method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 
 function append(fd: FormData, key: "reference" | "candidate", s: Source) {
@@ -76,8 +76,8 @@ export async function me(): Promise<User | null> {
 }
 export const login = async (username: string, password: string): Promise<User> =>
   (await req("/api/auth/login", json({ username, password }), "Sign in")).json();
-export const signup = async (username: string, password: string, email?: string): Promise<User> =>
-  (await req("/api/auth/signup", json({ username, password, email: email || null }), "Sign up")).json();
+export const signup = async (username: string, password: string, email?: string, inviteToken?: string): Promise<User> =>
+  (await req("/api/auth/signup", json({ username, password, email: email || null, invite_token: inviteToken || null }), "Sign up")).json();
 export const logout = async (): Promise<void> => {
   await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => undefined);
 };
@@ -86,6 +86,13 @@ export const adminSetRole = async (id: string, role: "admin" | "user"): Promise<
   (await req(`/api/admin/users/${id}/role`, json({ role }), "Changing role")).json();
 export const adminAudit = async (limit = 200): Promise<AuditRow[]> =>
   (await req(`/api/admin/audit?limit=${limit}`, undefined, "Loading audit log")).json();
+export const adminInvitations = async (): Promise<AdminInvitation[]> =>
+  (await req("/api/admin/invitations", undefined, "Loading invitations")).json();
+export const createInvitation = async (email?: string, expiresInDays = 7): Promise<InvitationCreated> =>
+  (await req("/api/admin/invitations", json({ email: email || null, expires_in_days: expiresInDays }), "Creating invitation")).json();
+export async function revokeInvitation(id: string): Promise<void> {
+  await req(`/api/admin/invitations/${id}`, { method: "DELETE" }, "Revoking invitation");
+}
 
 // ---------------------------------------------------------------- checks + scanning
 export async function precheck(reference: Source, candidate: Source): Promise<Precheck> {
@@ -163,5 +170,16 @@ export async function deleteReference(id: string): Promise<void> {
   if (!r.ok && r.status !== 404) throw new Error(await errText(r, "Delete"));
 }
 
-export const fileUrl = (id: string, name: string, download = false) =>
-  `/api/jobs/${id}/files/${name}${download ? "?download=true" : ""}`;
+export async function reviewIssue(id: string, issueId: string, status: "open" | "accepted", note = ""): Promise<Job> {
+  return (await req(`/api/jobs/${id}/issues/${encodeURIComponent(issueId)}`, json({ status, note }, "PATCH"), "Saving issue review")).json();
+}
+export const listShares = async (id: string): Promise<ShareLink[]> => (await req(`/api/jobs/${id}/shares`, undefined, "Loading share links")).json();
+export async function createShare(id: string, expiresInDays = 30): Promise<ShareCreated> {
+  return (await req(`/api/jobs/${id}/shares`, json({ expires_in_days: expiresInDays }), "Creating share link")).json();
+}
+export async function revokeShare(jobId: string, shareId: string): Promise<void> {
+  await req(`/api/jobs/${jobId}/shares/${shareId}`, { method: "DELETE" }, "Revoking share link");
+}
+export const getSharedJob = async (token: string): Promise<SharedJob> => (await req(`/api/shared/${encodeURIComponent(token)}`, undefined, "Opening shared comparison")).json();
+export const fileUrl = (id: string, name: string, download = false, shareToken?: string) =>
+  shareToken ? `/api/shared/${encodeURIComponent(shareToken)}/files/${name}` : `/api/jobs/${id}/files/${name}${download ? "?download=true" : ""}`;

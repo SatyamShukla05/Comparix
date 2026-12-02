@@ -47,7 +47,17 @@ def execute_job(
         r.raise_for_status()
         meta = r.json()
 
-        client.post(f"{base}/internal/jobs/{job_id}/status", json={"status": "running"}, headers=headers).raise_for_status()
+        def report(value: int, stage: str) -> None:
+            try:
+                client.post(
+                    f"{base}/internal/jobs/{job_id}/status",
+                    json={"status": "running", "progress_pct": value, "progress_stage": stage},
+                    headers=headers,
+                ).raise_for_status()
+            except httpx.HTTPError as exc:
+                logger.warning("Could not update progress for job %s: %s", job_id, exc)
+
+        report(1, "Starting comparison")
 
         try:
             opts = CompareOptions(**(meta.get("options") or {}))
@@ -62,18 +72,22 @@ def execute_job(
                     opts,
                     meta["reference_name"],
                     meta["candidate_name"],
+                    progress=report,
                 )
                 for name in sorted(os.listdir(out)):
                     store.put_file(job_id, name, os.path.join(out, name))
 
             payload = {
                 "status": "done",
+                "progress_pct": 100,
+                "progress_stage": "Comparison ready",
                 "result": json.loads(result.model_dump_json()),
                 "finished_at": datetime.now(timezone.utc).isoformat(),
             }
         except ValueError as exc:
             payload = {
                 "status": "failed",
+                "progress_stage": "Comparison failed",
                 "error": str(exc),
                 "finished_at": datetime.now(timezone.utc).isoformat(),
             }
@@ -81,6 +95,7 @@ def execute_job(
             logger.exception("Comparison job %s failed", job_id)
             payload = {
                 "status": "failed",
+                "progress_stage": "Comparison failed",
                 "error": f"{type(exc).__name__}: {exc}",
                 "finished_at": datetime.now(timezone.utc).isoformat(),
             }

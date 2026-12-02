@@ -51,9 +51,10 @@ def test_execute_job_success(tmp_path):
     with httpx.Client(transport=httpx.MockTransport(handler)) as mock_client:
         execute_job(job_id, storage=store, http_client=mock_client)
 
-    assert len(updates) == 2
+    assert len(updates) >= 3
     assert updates[0]["status"] == "running"
-    assert updates[1]["status"] == "done"
+    assert updates[-1]["status"] == "done"
+    assert [u["progress_pct"] for u in updates[:-1]] == sorted(u["progress_pct"] for u in updates[:-1])
     assert updates[1]["result"]["summary"]["total_issues"] > 0
     for expected_file in ("report.pdf", "report.xlsx", "summary.html", "highlighted.pdf", "result.json", "diff_1.png"):
         assert (tmp_path / "storage" / job_id / expected_file).exists(), expected_file
@@ -86,7 +87,7 @@ def test_execute_job_failure_reports_value_error(tmp_path):
     with httpx.Client(transport=httpx.MockTransport(handler)) as mock_client:
         execute_job(job_id, storage=store, http_client=mock_client)
 
-    assert len(updates) == 2
+    assert len(updates) >= 2
     assert updates[0]["status"] == "running"
-    assert updates[1]["status"] == "failed"
+    assert updates[-1]["status"] == "failed"
     assert "Reference PDF cannot be compared" in updates[1]["error"]

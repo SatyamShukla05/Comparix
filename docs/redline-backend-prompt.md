@@ -103,11 +103,18 @@ Errors are `{"detail": "readable message"}`. Codes: 400 bad id or not a PDF, 401
 | GET `/api/admin/users` | admin | users with `comparisons` count |
 | POST `/api/admin/users/{id}/role` | admin | `{role}` → User |
 | GET `/api/admin/audit?limit=200` | admin | newest first, limit 1–1000 |
+| GET, POST `/api/admin/invitations` | admin | list invites / create one-use expiring link (optional email restriction) |
+| DELETE `/api/admin/invitations/{id}` | admin | revoke an unused invitation |
 | POST `/api/precheck` | user | PDF sources → `{reference, candidate, comparison, auto_preview}` |
 | POST `/api/scan-to-pdf` | user | `images[]`, mode `color|gray|bw`, crop → PDF; max 40 images, 20 MB each |
 | POST `/api/jobs` | user | PDF sources + `options` JSON string → 202 Job |
 | GET `/api/jobs?limit=20` | user | own jobs without `result`, max 100 |
-| GET `/api/jobs/{id}` | link | Job |
+| GET `/api/jobs/{id}` | owner/admin | Job and processing milestone |
+| PATCH `/api/jobs/{id}/issues/{issue_id}` | owner/admin | Persist an issue review decision |
+| GET, POST `/api/jobs/{id}/shares` | owner/admin | List active links / create an expiring read-only link |
+| DELETE `/api/jobs/{id}/shares/{share_id}` | owner/admin | Revoke a share link |
+| GET `/api/shared/{token}` | token | Shared read-only comparison |
+| GET `/api/shared/{token}/files/{name}` | token | Shared report or PDF artifact |
 | POST `/api/jobs/{id}/rerun` | owner | Options body → 202 new Job from the same files |
 | DELETE `/api/jobs/{id}` | owner | 204 |
 | GET `/api/jobs/{id}/files/{name}?download=` | link | file |

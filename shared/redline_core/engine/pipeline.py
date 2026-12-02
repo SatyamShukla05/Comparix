@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from typing import Callable
 
 from ..schemas import Category as C
 from ..schemas import Check, CompareOptions, CompareResult, PagePair, PagePlan
@@ -45,10 +46,20 @@ def run_validation(
     opts: CompareOptions | None = None,
     ref_name: str = "reference.pdf",
     test_name: str = "candidate.pdf",
+    progress: Callable[[int, str], None] | None = None,
 ) -> CompareResult:
     opts = opts or CompareOptions()
     os.makedirs(out_dir, exist_ok=True)
     notes: list[str] = []
+
+    def report(value: int, stage: str) -> None:
+        if progress is not None:
+            try:
+                progress(value, stage)
+            except Exception:  # progress reporting must not fail the comparison
+                pass
+
+    report(3, "Checking PDF integrity")
 
     # 1) can both files be trusted?
     pre_ref, pre_test = inspect_pdf(ref_path, ref_name), inspect_pdf(test_path, test_name)
@@ -63,7 +74,10 @@ def run_validation(
             notes.append("Scanned pages were found but Tesseract OCR is not installed. Text on those pages cannot be read, "
                          "so only the visual comparison is reliable for them.")
 
+    report(16, "Inspecting document structure")
+
     # 2) which pages go together?
+    report(20, "Aligning pages")
     plan = make_plan(opts, pre_ref["pages"], pre_test["pages"], ref_path, test_path)
     ref_use, test_use = ref_path, test_path
     files: dict[str, object] = {}
@@ -76,8 +90,10 @@ def run_validation(
         files["reference_view"], files["candidate_view"] = "reference_view.pdf", "candidate_view.pdf"
         notes.append(plan.note)
 
+    report(34, "Extracting text and layout")
     ref = extract_document(ref_use, opts.tables or opts.table_cells, opts.ocr)
     test = extract_document(test_use, opts.tables or opts.table_cells, opts.ocr)
+    report(54, "Comparing document content")
 
     cmp = Comparer(opts)
     cmp.run(ref, test)
@@ -89,11 +105,14 @@ def run_validation(
         if plan.reordered:
             cmp.add(0, C.page_structure, S.minor, "The pages are in a different order in the candidate")
     link_counts = run_integrity(cmp, ref, test, ref_use, test_use, opts)
+    report(68, "Checking links, forms, and metadata")
 
+    report(74, "Rendering visual differences")
     visual = compare_documents(ref_use, test_use, opts.dpi, opts.diff_threshold) if opts.visual else None
     result = build_result(ref_name, test_name, ref, test, cmp, visual)
     result.ocr_pages = sorted({p.number for p in (*ref.pages, *test.pages) if p.ocr})
     result.checks = _preflight_checks(pre_ref, pre_test) + build_checks(result.issues, ref, test, opts, link_counts)
+    report(84, "Preparing review findings")
     result.page_plan = PagePlan(
         mode=plan.mode, identity=plan.identity, unmatched_ref=plan.unmatched_ref, unmatched_test=plan.unmatched_test,
         reordered=plan.reordered, note=plan.note,
@@ -109,11 +128,13 @@ def run_validation(
             pmap[v.page].diff_image = name
         files["diff_images"] = [f"diff_{v.page}.png" for v in visual]
 
+    report(90, "Creating redline artifacts")
     if opts.highlight:
         write_highlighted(test_use, os.path.join(out_dir, "highlighted.pdf"), result.issues)
         files["highlighted"] = "highlighted.pdf"
 
     result.files = files
+    report(95, "Writing comparison reports")
     write_report(result, os.path.join(out_dir, "report.pdf"), out_dir)
     files["report"] = "report.pdf"
     try:
@@ -130,4 +151,5 @@ def run_validation(
 
     with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
         f.write(result.model_dump_json(indent=1))
+    report(98, "Finalizing comparison files")
     return result

@@ -5,12 +5,12 @@ Microservices backend for **Redline** (Comparix), split from the monolithic appl
 ## Architecture
 
 ```
-Client / Frontend (port 5173 or 8080)
+Client / Frontend (port 5173 or 8081)
           │
           ▼
    ┌──────────────┐   auth_request (/internal/verify)
    │   gateway    │──────────────────────────────────────┐
-   │ (Nginx :8000)│                                      ▼
+   │ (Nginx :8000 (host :8081))│                                      ▼
    └──────┬───────┘                             ┌────────────────┐
           │ /api/auth/*, /api/admin/* ─────────▶│  auth-service  │ (schema: auth)
           │ /api/references*, /api/precheck,    └────────────────┘
@@ -37,7 +37,7 @@ Client / Frontend (port 5173 or 8080)
 ### Services & Packages
 | Component | Responsibility |
 |---|---|
-| `gateway/` | Nginx reverse proxy on port `8000`. Validates sessions with `auth-service`, strips incoming `X-User-*` and `X-Internal-Secret` headers, blocks `/internal/*`, and allows anonymous access only on public routes and share links (`GET /api/jobs/{id}`, `GET /api/jobs/{id}/files/{name}`). |
+| `gateway/` | Nginx reverse proxy on container port `8000` (host port `8081`). Validates sessions with `auth-service`, strips incoming `X-User-*` and `X-Internal-Secret` headers, blocks `/internal/*`, and allows anonymous access only on public routes and share links (`GET /api/jobs/{id}`, `GET /api/jobs/{id}/files/{name}`). |
 | `shared/redline_core/` | Shared comparison engine (`engine/`), Pydantic schemas (`schemas.py`), demo generator (`demo.py`), hardened Google Drive fetcher (`remote.py`), `LocalStorage`/`S3Storage` (`storage.py`), upload validator (`validation.py`), internal auth helpers (`internal.py`), audit emitter (`audit_client.py`), and JSON logging (`logging.py`). |
 | `services/auth-service/` | `/api/auth/*`, `/api/admin/*`, PBKDF2-HMAC-SHA256 passwords, HMAC session cookies (`redline_session`), login throttling, and `audit_log` (`auth` schema). |
 | `services/document-service/` | `/api/references*`, `/api/precheck`, `/api/scan-to-pdf`, `/api/limits`, plus internal reference retrieval and counts (`documents` schema). |
@@ -61,7 +61,9 @@ Client / Frontend (port 5173 or 8080)
    ```bash
    docker compose up --build
    ```
-3. The API gateway listens on **`http://localhost:8000`**.
+3. Open the Comparix React application and API gateway at **`http://localhost:8081`**. During frontend development, run `cd frontend && npm install && npm run dev` and open **`http://localhost:5173`**; `/api/*` requests proxy to the gateway on port 8081.
+
+For networks that inspect HTTPS with a company certificate, put the Base-64 root certificate at `.local/company-proxy-root.crt`; Docker build steps trust that CA for pip and npm without disabling TLS verification. The certificate stays Git-ignored.
 
 ## Running Tests Locally
 

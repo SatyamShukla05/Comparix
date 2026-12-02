@@ -21,7 +21,7 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:latest
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
@@ -33,7 +33,7 @@ services:
       - miniodata:/data
 
   minio-init:
-    image: minio/mc:latest
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     depends_on:
       - minio
     environment:
@@ -54,7 +54,7 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:-change-me-internal-service-secret}
       SESSION_DAYS: ${SESSION_DAYS:-7}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-true}
-      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://localhost:8080"]}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://localhost:8081"]}
       COMPARISON_SERVICE_URL: http://comparison-service:8003
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
@@ -137,13 +137,13 @@ services:
 
   gateway:
     build:
-      context: ./gateway
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: gateway/Dockerfile
     environment:
       INTERNAL_SECRET: ${INTERNAL_SECRET:-change-me-internal-service-secret}
       NGINX_ENVSUBST_FILTER: INTERNAL_SECRET
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${COMPARIX_PORT:-8081}:8000"
     depends_on:
       - auth-service
       - document-service

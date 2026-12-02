@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import secrets
 import os
 import re
 import tempfile
@@ -24,13 +26,14 @@ from redline_core.internal import (
     HEADER_INTERNAL_SECRET,
     GatewayUser,
     make_internal_secret_dependency,
-    optional_gateway_user,
     require_gateway_user,
 )
 from redline_core.logging import configure_logging
 from redline_core.remote import fetch_drive_pdf
 from redline_core.schemas import (
     ApprovalIn,
+    IssueReviewIn,
+    ShareCreateIn,
     BatchOut,
     CompareOptions,
     CompareResult,
@@ -46,10 +49,11 @@ from redline_core.storage import make_storage
 from redline_core.validation import vet_pdf
 
 from .config import settings
-from .db import Job, SessionLocal, init_db, utcnow
+from .db import Job, ShareLink, SessionLocal, init_db, utcnow
 from .jobs import dispatch_celery_job, process_job_local
 
 ID_RE = re.compile(r"^[0-9a-f-]{36}$")
+SHARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{40,50}$")
 FILE_RE = re.compile(
     r"^(reference\.pdf|candidate\.pdf|reference_view\.pdf|candidate_view\.pdf|highlighted\.pdf|report\.pdf|"
     r"report\.xlsx|summary\.html|result\.json|diff_\d+\.png)$"
@@ -156,6 +160,9 @@ def _to_out(j: Job, names: dict[str, str] | None = None) -> JobOut:
     return JobOut(
         id=j.id,
         status=j.status,
+        progress_pct=j.progress_pct,
+        progress_stage=j.progress_stage,
+        issue_reviews=j.issue_reviews or {},
         reference_name=j.reference_name,
         candidate_name=j.candidate_name,
         error=j.error,
@@ -173,6 +180,8 @@ def _recent(j: Job, names: dict[str, str]) -> RecentJob:
     return RecentJob(
         id=j.id,
         status=j.status,
+        progress_pct=j.progress_pct,
+        progress_stage=j.progress_stage,
         reference_name=j.reference_name,
         candidate_name=j.candidate_name,
         created_at=j.created_at.isoformat(),
@@ -425,16 +434,107 @@ def list_jobs(limit: int = 20, user: GatewayUser = Depends(require_gateway_user)
     return out
 
 
-@app.get("/api/jobs/{job_id}", response_model=JobOut)
-def get_job(job_id: str):
-    """Share link endpoint: reachable by anyone holding the unguessable job id."""
-    if not ID_RE.match(job_id):
-        raise HTTPException(400, "Invalid id")
+def _share_summary(link: ShareLink) -> dict[str, Any]:
+    return {
+        "id": link.id,
+        "job_id": link.job_id,
+        "created_at": link.created_at.isoformat(),
+        "expires_at": link.expires_at.isoformat(),
+        "revoked_at": link.revoked_at.isoformat() if link.revoked_at else None,
+    }
+
+
+def _live_share(token: str) -> tuple[ShareLink, Job]:
+    if not SHARE_TOKEN_RE.match(token):
+        raise HTTPException(404, "Share link is unavailable")
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
     with SessionLocal() as db:
-        job = db.get(Job, job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    return _to_out(job)
+        link = db.query(ShareLink).filter(
+            ShareLink.token_hash == digest,
+            ShareLink.revoked_at.is_(None),
+            ShareLink.expires_at > utcnow(),
+        ).first()
+        if link is None:
+            raise HTTPException(404, "Share link has expired or was revoked")
+        job = db.get(Job, link.job_id)
+        if job is None:
+            raise HTTPException(404, "Comparison is unavailable")
+        db.expunge(link)
+        db.expunge(job)
+    return link, job
+
+
+@app.post("/api/jobs/{job_id}/shares", status_code=201)
+def create_share(job_id: str, body: ShareCreateIn, user: GatewayUser = Depends(require_gateway_user)):
+    job = _own_job(job_id, user)
+    if job.status != "done" or not job.result:
+        raise HTTPException(409, "A share link can be created after the comparison is complete")
+    token = secrets.token_urlsafe(32)
+    now = utcnow()
+    link = ShareLink(
+        id=str(uuid.uuid4()),
+        job_id=job_id,
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        created_by=user.id,
+        created_at=now,
+        expires_at=now + timedelta(days=body.expires_in_days),
+    )
+    with SessionLocal() as db:
+        db.add(link)
+        db.commit()
+        db.refresh(link)
+    _audit(user, "share_create", job_id, f"expires in {body.expires_in_days} days")
+    return {**_share_summary(link), "token": token}
+
+
+@app.get("/api/jobs/{job_id}/shares")
+def list_shares(job_id: str, user: GatewayUser = Depends(require_gateway_user)):
+    _own_job(job_id, user)
+    with SessionLocal() as db:
+        links = db.query(ShareLink).filter(
+            ShareLink.job_id == job_id,
+            ShareLink.revoked_at.is_(None),
+            ShareLink.expires_at > utcnow(),
+        ).order_by(ShareLink.created_at.desc()).all()
+        return [_share_summary(link) for link in links]
+
+
+@app.delete("/api/jobs/{job_id}/shares/{share_id}", status_code=204)
+def revoke_share(job_id: str, share_id: str, user: GatewayUser = Depends(require_gateway_user)):
+    _own_job(job_id, user)
+    with SessionLocal() as db:
+        link = db.get(ShareLink, share_id)
+        if link is None or link.job_id != job_id:
+            raise HTTPException(404, "Share link not found")
+        if link.revoked_at is None:
+            link.revoked_at = utcnow()
+            db.commit()
+    _audit(user, "share_revoke", job_id, share_id)
+
+
+@app.get("/api/shared/{token}")
+def get_shared_job(token: str):
+    link, job = _live_share(token)
+    return {"job": _to_out(job, {}), "share": _share_summary(link)}
+
+
+@app.get("/api/shared/{token}/files/{name}")
+def get_shared_file(token: str, name: str):
+    if not FILE_RE.match(name):
+        raise HTTPException(400, "Invalid file")
+    link, job = _live_share(token)
+    resp = storage.response(job.id, name, False)
+    if resp is None:
+        raise HTTPException(404, "File not found")
+    if name == "summary.html":
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+    return resp
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobOut)
+def get_job(job_id: str, user: GatewayUser = Depends(require_gateway_user)):
+    job = _own_job(job_id, user)
+    return _to_out(job, {user.id: user.display_name})
 
 
 _FRIENDLY = {
@@ -451,15 +551,11 @@ def get_file(
     job_id: str,
     name: str,
     download: bool = False,
-    user: GatewayUser | None = Depends(optional_gateway_user),
+    user: GatewayUser = Depends(require_gateway_user),
 ):
     if not FILE_RE.match(name) or not ID_RE.match(job_id):
         raise HTTPException(400, "Invalid file")
-    with SessionLocal() as db:
-        job = db.get(Job, job_id)
-    # Hardening: return 404 if job does not exist / was deleted
-    if job is None:
-        raise HTTPException(404, "File not found")
+    job = _own_job(job_id, user)
     as_name = None
     if download and name in _FRIENDLY:
         stem = re.sub(r"[^\w.-]+", "_", re.sub(r"\.pdf$", "", job.candidate_name, flags=re.I))[:60]
@@ -522,11 +618,39 @@ def set_approval(job_id: str, body: ApprovalIn, user: GatewayUser = Depends(requ
     return _to_out(job, {user.id: user.display_name})
 
 
+@app.patch("/api/jobs/{job_id}/issues/{issue_id}", response_model=JobOut)
+def review_issue(job_id: str, issue_id: str, body: IssueReviewIn, user: GatewayUser = Depends(require_gateway_user)):
+    _own_job(job_id, user)
+    with SessionLocal() as db:
+        job = db.get(Job, job_id)
+        if not job or not job.result:
+            raise HTTPException(409, "The comparison is not finished yet")
+        known = {str(issue.get("id")) for issue in job.result.get("issues", [])}
+        if issue_id not in known:
+            raise HTTPException(404, "Issue not found")
+        reviews = dict(job.issue_reviews or {})
+        if body.status == "accepted":
+            reviews[issue_id] = {
+                "status": "accepted",
+                "note": body.note.strip(),
+                "at": utcnow().isoformat(),
+                "by": user.display_name,
+            }
+        else:
+            reviews.pop(issue_id, None)
+        job.issue_reviews = reviews
+        db.commit()
+        db.refresh(job)
+    _audit(user, "issue_review", job_id, f"{issue_id}: {body.status}")
+    return _to_out(job, {user.id: user.display_name})
+
+
 @app.delete("/api/jobs/{job_id}", status_code=204)
 def delete_job(job_id: str, user: GatewayUser = Depends(require_gateway_user)):
     _own_job(job_id, user)
     with SessionLocal() as db:
         job = db.get(Job, job_id)
+        db.query(ShareLink).filter(ShareLink.job_id == job_id).delete(synchronize_session=False)
         db.delete(job)
         db.commit()
     # Hardening: deleting a job must also delete its stored files
@@ -631,6 +755,8 @@ class JobStatusUpdateIn(BaseModel):
     result: dict[str, Any] | None = None
     error: str | None = None
     finished_at: str | None = None
+    progress_pct: int | None = None
+    progress_stage: str | None = None
 
 
 @app.get("/internal/jobs/counts", dependencies=[InternalAuth])
@@ -667,6 +793,10 @@ def internal_update_job_status(job_id: str, body: JobStatusUpdateIn):
         if job is None:
             raise HTTPException(404, "Job not found")
         job.status = body.status
+        if body.progress_pct is not None:
+            job.progress_pct = max(0, min(100, body.progress_pct))
+        if body.progress_stage is not None:
+            job.progress_stage = body.progress_stage[:120]
         if body.result is not None:
             job.result = body.result
         if body.error is not None:

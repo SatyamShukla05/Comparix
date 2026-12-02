@@ -1,6 +1,8 @@
 server {
     listen 8000;
     server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
 
     client_max_body_size 512m;
     proxy_read_timeout 180s;
@@ -81,17 +83,9 @@ server {
         proxy_pass http://document-service:8002;
     }
 
-    # ---- Comparison Service: share links (anonymous GET only) ---------------
-    location ~ ^/api/jobs/[0-9a-f-]+(/files/[^/]+)?$ {
-        auth_request /_auth_share;
-        auth_request_set $user_id $upstream_http_x_user_id;
-        auth_request_set $user_name $upstream_http_x_user_name;
-        auth_request_set $user_role $upstream_http_x_user_role;
-
+    # ---- Public, expiring share links ---------------------------------------
+    location ~ ^/api/shared/[A-Za-z0-9_-]+(/files/[^/]+)?$ {
         include /etc/nginx/conf.d/proxy_headers.conf;
-        proxy_set_header X-User-Id $user_id;
-        proxy_set_header X-User-Name $user_name;
-        proxy_set_header X-User-Role $user_role;
         proxy_pass http://comparison-service:8003;
     }
 
@@ -110,6 +104,6 @@ server {
     }
 
     location / {
-        return 404;
+        try_files $uri $uri/ /index.html;
     }
 }
